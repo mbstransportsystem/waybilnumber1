@@ -210,6 +210,74 @@
             </button>
           </div>
 
+          <div class="admin-section editor-box is-hidden" id="editor-box">
+            <div class="scan-status" data-tone="working">
+              <span>Edit Database</span>
+              <strong>Selected date</strong>
+            </div>
+            <div class="report-filters">
+              <label>
+                Date
+                <input id="editor-date" type="date">
+              </label>
+              <label>
+                Type
+                <select id="editor-type">
+                  <option value="all">All</option>
+                  <option value="shipments">Shipment</option>
+                  <option value="returns">Return</option>
+                </select>
+              </label>
+            </div>
+            <div class="button-row">
+              <button class="secondary-button" id="load-editor-records" type="button">
+                <i data-lucide="list-filter"></i>
+                <span>Load Records</span>
+              </button>
+              <button class="danger-button" id="delete-selected-records" type="button" disabled>
+                <i data-lucide="trash-2"></i>
+                <span>Delete Selected</span>
+              </button>
+            </div>
+            <button class="secondary-button full-width" id="edit-selected-record" type="button" disabled>
+              <i data-lucide="pencil"></i>
+              <span>Edit Selected</span>
+            </button>
+
+            <div class="editor-list" id="editor-list"></div>
+
+            <form class="edit-form is-hidden" id="edit-record-form">
+              <div class="scan-status" data-tone="ready">
+                <span>Edit Record</span>
+                <strong id="edit-record-type">Shipment</strong>
+              </div>
+              <label>
+                Waybill number
+                <input id="edit-waybill" autocomplete="off" inputmode="text">
+              </label>
+              <div class="select-grid">
+                <label>
+                  Courier
+                  <select id="edit-courier"></select>
+                </label>
+                <label>
+                  Company
+                  <select id="edit-company"></select>
+                </label>
+              </div>
+              <div class="button-row">
+                <button class="secondary-button" id="cancel-edit-record" type="button">
+                  <i data-lucide="x-circle"></i>
+                  <span>Cancel</span>
+                </button>
+                <button class="primary-button" type="submit">
+                  <i data-lucide="save"></i>
+                  <span>Save Changes</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
           <div class="admin-section reset-box is-hidden" id="reset-box">
             <div class="scan-status" data-tone="danger">
               <span>Clear Firebase Data</span>

@@ -66,6 +66,13 @@ select {
   width: 100%;
 }
 
+input[type="checkbox"] {
+  accent-color: var(--green);
+  appearance: auto;
+  min-height: auto;
+  width: auto;
+}
+
 input:focus,
 select:focus,
 button:focus-visible {
@@ -410,10 +417,67 @@ h3 {
 }
 
 .backup-box,
+.editor-box,
 .reset-box {
   display: grid;
   gap: 0.85rem;
   margin-top: 1rem;
+}
+
+.editor-list {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-height: 54px;
+  overflow: hidden;
+}
+
+.editor-row {
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  display: grid;
+  gap: 0.7rem;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  min-height: 64px;
+  padding: 0.7rem 0.75rem;
+}
+
+.editor-row:last-child {
+  border-bottom: 0;
+}
+
+.editor-row input {
+  justify-self: center;
+}
+
+.editor-main {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.editor-main strong {
+  overflow-wrap: anywhere;
+}
+
+.editor-main span,
+.editor-meta {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 750;
+}
+
+.editor-meta {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.edit-form {
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 0.85rem;
+  padding-top: 1rem;
 }
 
 .is-hidden {

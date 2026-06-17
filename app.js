@@ -60,7 +60,9 @@ const db = getFirestore(firebaseApp);
 
 const state = {
   activeScannerMode: null,
+  adminEditorRecords: [],
   adminUnlocked: false,
+  editingRecord: null,
   pendingScan: null,
   reportData: {
     shipments: [],
@@ -74,17 +76,30 @@ const state = {
 };
 
 const els = {
+  adminEditorBox: document.querySelector("#editor-box"),
   adminLogin: document.querySelector("#admin-login"),
   adminPassword: document.querySelector("#admin-password"),
   backupBox: document.querySelector("#backup-box"),
+  cancelEditRecord: document.querySelector("#cancel-edit-record"),
   clearConfirm: document.querySelector("#clear-confirm"),
   clearData: document.querySelector("#clear-data"),
   confirmDetails: document.querySelector("#confirm-details"),
+  deleteSelectedRecords: document.querySelector("#delete-selected-records"),
   duplicateAlarm: document.querySelector("#duplicate-alarm"),
   downloadCsv: document.querySelector("#download-csv"),
+  editCompany: document.querySelector("#edit-company"),
+  editCourier: document.querySelector("#edit-courier"),
+  editRecordForm: document.querySelector("#edit-record-form"),
+  editRecordType: document.querySelector("#edit-record-type"),
+  editSelectedRecord: document.querySelector("#edit-selected-record"),
+  editWaybill: document.querySelector("#edit-waybill"),
+  editorDate: document.querySelector("#editor-date"),
+  editorList: document.querySelector("#editor-list"),
+  editorType: document.querySelector("#editor-type"),
   confirmDialog: document.querySelector("#confirm-dialog"),
   duplicateDetails: document.querySelector("#duplicate-details"),
   duplicateDialog: document.querySelector("#duplicate-dialog"),
+  loadEditorRecords: document.querySelector("#load-editor-records"),
   reportDate: document.querySelector("#report-date"),
   reportMode: document.querySelector("#report-mode"),
   resetBox: document.querySelector("#reset-box"),
@@ -93,8 +108,10 @@ const els = {
 
 function init() {
   populateSelects();
+  populateEditorSelects();
   bindEvents();
   els.reportDate.value = todayInputValue();
+  els.editorDate.value = todayInputValue();
   updateScanButtons();
   refreshReport();
   if (window.lucide) {
@@ -152,6 +169,18 @@ function bindEvents() {
 
   els.adminLogin.addEventListener("submit", unlockAdmin);
   els.downloadCsv.addEventListener("click", downloadDatabaseCsv);
+  els.loadEditorRecords.addEventListener("click", loadEditorRecords);
+  els.editorDate.addEventListener("change", () => {
+    if (state.adminUnlocked) loadEditorRecords();
+  });
+  els.editorType.addEventListener("change", () => {
+    if (state.adminUnlocked) loadEditorRecords();
+  });
+  els.editorList.addEventListener("change", updateEditorActions);
+  els.deleteSelectedRecords.addEventListener("click", deleteSelectedEditorRecords);
+  els.editSelectedRecord.addEventListener("click", openSelectedEditorRecord);
+  els.cancelEditRecord.addEventListener("click", closeEditorForm);
+  els.editRecordForm.addEventListener("submit", saveEditedRecord);
   els.clearConfirm.addEventListener("input", () => {
     els.clearData.disabled = !(state.adminUnlocked && els.clearConfirm.value === "CLEAR");
   });
@@ -171,6 +200,11 @@ function populateSelects() {
     select.innerHTML = optionHtml("Select company", "", COMPANIES);
     select.value = savedCompany;
   });
+}
+
+function populateEditorSelects() {
+  els.editCourier.innerHTML = COURIERS.map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("");
+  els.editCompany.innerHTML = COMPANIES.map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("");
 }
 
 function optionHtml(placeholder, emptyValue, options) {
@@ -577,6 +611,191 @@ function renderDetails(records) {
     .join("");
 }
 
+async function loadEditorRecords() {
+  if (!state.adminUnlocked) return;
+
+  if (!els.editorDate.value) {
+    els.editorDate.value = todayInputValue();
+  }
+
+  els.loadEditorRecords.disabled = true;
+  els.loadEditorRecords.querySelector("span").textContent = "Loading";
+
+  try {
+    const { start, end } = getDateBounds(els.editorDate.value);
+    const selectedType = els.editorType.value;
+    const collections = selectedType === "all" ? ["shipments", "returns"] : [selectedType];
+    const results = await Promise.all(collections.map((collectionName) => fetchRecords(collectionName, start, end)));
+    state.adminEditorRecords = results
+      .flat()
+      .sort((a, b) => (toDate(b.dateTime)?.getTime() || 0) - (toDate(a.dateTime)?.getTime() || 0));
+    renderEditorRecords();
+    closeEditorForm();
+  } catch (error) {
+    console.error(error);
+    showToast("Editor load failed");
+  } finally {
+    els.loadEditorRecords.querySelector("span").textContent = "Load Records";
+    els.loadEditorRecords.disabled = false;
+  }
+}
+
+function renderEditorRecords() {
+  if (!state.adminEditorRecords.length) {
+    els.editorList.innerHTML = `<div class="empty-state">No records</div>`;
+    updateEditorActions();
+    return;
+  }
+
+  els.editorList.innerHTML = state.adminEditorRecords
+    .map((record) => {
+      const date = toDate(record.dateTime);
+      const key = editorRecordKey(record);
+      return `
+        <label class="editor-row">
+          <input type="checkbox" data-editor-key="${escapeHtml(key)}" aria-label="Select ${escapeHtml(record.waybillNumber || "record")}">
+          <span class="editor-main">
+            <strong>${escapeHtml(record.waybillNumber || "-")}</strong>
+            <span>${date ? formatDateTime(date) : "Pending server time"}</span>
+          </span>
+          <span class="editor-meta">
+            ${record.type === "shipments" ? "Shipment" : "Return"}<br>
+            ${escapeHtml(record.courierName || "-")}
+          </span>
+        </label>
+      `;
+    })
+    .join("");
+  updateEditorActions();
+}
+
+function updateEditorActions() {
+  const selectedCount = getSelectedEditorRecords().length;
+  els.deleteSelectedRecords.disabled = selectedCount === 0;
+  els.editSelectedRecord.disabled = selectedCount !== 1;
+}
+
+function getSelectedEditorRecords() {
+  const selectedKeys = new Set(
+    [...els.editorList.querySelectorAll("input[data-editor-key]:checked")].map((input) => input.dataset.editorKey)
+  );
+  return state.adminEditorRecords.filter((record) => selectedKeys.has(editorRecordKey(record)));
+}
+
+async function deleteSelectedEditorRecords() {
+  if (!state.adminUnlocked) return;
+
+  const selectedRecords = getSelectedEditorRecords();
+  if (!selectedRecords.length) return;
+
+  const confirmed = window.confirm(`Delete ${selectedRecords.length} selected record(s)?`);
+  if (!confirmed) return;
+
+  els.deleteSelectedRecords.disabled = true;
+  els.deleteSelectedRecords.querySelector("span").textContent = "Deleting";
+
+  try {
+    for (let index = 0; index < selectedRecords.length; index += 450) {
+      const batch = writeBatch(db);
+      selectedRecords.slice(index, index + 450).forEach((record) => {
+        batch.delete(doc(db, record.type, record.id));
+      });
+      await batch.commit();
+    }
+    showToast(`Deleted ${selectedRecords.length} record(s)`);
+    closeEditorForm();
+    await loadEditorRecords();
+    await refreshReport();
+  } catch (error) {
+    console.error(error);
+    showToast("Delete failed");
+  } finally {
+    els.deleteSelectedRecords.querySelector("span").textContent = "Delete Selected";
+    updateEditorActions();
+  }
+}
+
+function openSelectedEditorRecord() {
+  const [record] = getSelectedEditorRecords();
+  if (!record) return;
+
+  state.editingRecord = record;
+  els.editRecordType.textContent = record.type === "shipments" ? "Shipment" : "Return";
+  els.editWaybill.value = record.waybillNumber || "";
+  els.editCourier.value = record.courierName || COURIERS[0];
+  els.editCompany.value = record.companyName || COMPANIES[0];
+  els.editRecordForm.classList.remove("is-hidden");
+  els.editWaybill.focus();
+}
+
+function closeEditorForm() {
+  state.editingRecord = null;
+  els.editRecordForm.classList.add("is-hidden");
+  els.editRecordForm.reset();
+}
+
+async function saveEditedRecord(event) {
+  event.preventDefault();
+  if (!state.adminUnlocked || !state.editingRecord) return;
+
+  const record = state.editingRecord;
+  const nextWaybill = normalizeWaybill(els.editWaybill.value);
+  const nextCourier = els.editCourier.value;
+  const nextCompany = els.editCompany.value;
+
+  if (!nextWaybill || !nextCourier || !nextCompany) {
+    showToast("Fill in waybill, courier and company");
+    return;
+  }
+
+  const saveButton = els.editRecordForm.querySelector('button[type="submit"]');
+  saveButton.disabled = true;
+  saveButton.querySelector("span").textContent = "Saving";
+
+  try {
+    const nextId = await sha256Hex(nextWaybill);
+    const currentRef = doc(db, record.type, record.id);
+    const nextRef = doc(db, record.type, nextId);
+
+    if (nextId !== record.id) {
+      const existing = await getDoc(nextRef);
+      if (existing.exists()) {
+        showToast("Waybill already exists");
+        return;
+      }
+    }
+
+    const nextData = {
+      companyName: nextCompany,
+      courierName: nextCourier,
+      dateTime: record.dateTime || Timestamp.fromDate(new Date()),
+      waybillNumber: nextWaybill
+    };
+
+    const batch = writeBatch(db);
+    batch.set(nextRef, nextData);
+    if (nextId !== record.id) {
+      batch.delete(currentRef);
+    }
+    await batch.commit();
+
+    showToast("Record updated");
+    closeEditorForm();
+    await loadEditorRecords();
+    await refreshReport();
+  } catch (error) {
+    console.error(error);
+    showToast("Update failed");
+  } finally {
+    saveButton.querySelector("span").textContent = "Save Changes";
+    saveButton.disabled = false;
+  }
+}
+
+function editorRecordKey(record) {
+  return `${record.type}:${record.id}`;
+}
+
 async function unlockAdmin(event) {
   event.preventDefault();
   const passwordHash = await sha256Hex(els.adminPassword.value);
@@ -584,16 +803,19 @@ async function unlockAdmin(event) {
 
   if (!state.adminUnlocked) {
     showToast("Wrong password");
+    els.adminEditorBox.classList.add("is-hidden");
     els.backupBox.classList.add("is-hidden");
     els.resetBox.classList.add("is-hidden");
     return;
   }
 
   els.adminPassword.value = "";
+  els.adminEditorBox.classList.remove("is-hidden");
   els.backupBox.classList.remove("is-hidden");
   els.resetBox.classList.remove("is-hidden");
   els.clearData.disabled = els.clearConfirm.value !== "CLEAR";
   showToast("Admin unlocked");
+  loadEditorRecords();
 }
 
 async function downloadDatabaseCsv() {
