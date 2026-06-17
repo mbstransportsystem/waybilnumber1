@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#f7f8f3">
+    <title>Waybill Scan</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <p class="kicker">Firebase Waybill Record</p>
+          <h1>Scan Waybill</h1>
+        </div>
+        <button class="icon-button" id="refresh-report" type="button" title="Refresh report" aria-label="Refresh report">
+          <i data-lucide="refresh-cw"></i>
+        </button>
+      </header>
+
+      <main class="content">
+        <section class="tab-panel is-active" id="tab-shipments" aria-labelledby="nav-shipments">
+          <div class="panel-head">
+            <div>
+              <p class="kicker">Shipment</p>
+              <h2>Record Waybill Number</h2>
+            </div>
+            <span class="pill pill-green">SHIP</span>
+          </div>
+
+          <div class="select-grid">
+            <label>
+              Courier
+              <select class="courier-select" aria-label="Courier for shipment"></select>
+            </label>
+            <label>
+              Company
+              <select class="company-select" aria-label="Company for shipment"></select>
+            </label>
+          </div>
+
+          <div class="scan-status" id="shipment-status" data-tone="idle">
+            <span>Shipment Scan</span>
+            <strong>Ready</strong>
+          </div>
+
+          <div class="reader-shell">
+            <div class="reader" id="shipment-reader"></div>
+          </div>
+
+          <div class="button-row">
+            <button class="primary-button" id="start-shipment" type="button">
+              <i data-lucide="camera"></i>
+              <span>Start</span>
+            </button>
+            <button class="secondary-button" id="stop-shipment" type="button">
+              <i data-lucide="square"></i>
+              <span>Stop</span>
+            </button>
+          </div>
+
+          <form class="manual-form" data-mode="shipments">
+            <label>
+              Manual
+              <input name="manualWaybill" autocomplete="off" inputmode="text" placeholder="Waybill number">
+            </label>
+            <button class="secondary-button" type="submit">
+              <i data-lucide="send"></i>
+              <span>Add</span>
+            </button>
+          </form>
+        </section>
+
+        <section class="tab-panel" id="tab-returns" aria-labelledby="nav-returns">
+          <div class="panel-head">
+            <div>
+              <p class="kicker">Return</p>
+              <h2>Record Return Waybill Number</h2>
+            </div>
+            <span class="pill pill-amber">RETURN</span>
+          </div>
+
+          <div class="select-grid">
+            <label>
+              Courier
+              <select class="courier-select" aria-label="Courier for return"></select>
+            </label>
+            <label>
+              Company
+              <select class="company-select" aria-label="Company for return"></select>
+            </label>
+          </div>
+
+          <div class="scan-status" id="return-status" data-tone="idle">
+            <span>Return Scan</span>
+            <strong>Ready</strong>
+          </div>
+
+          <div class="reader-shell">
+            <div class="reader" id="return-reader"></div>
+          </div>
+
+          <div class="button-row">
+            <button class="primary-button" id="start-return" type="button">
+              <i data-lucide="camera"></i>
+              <span>Start</span>
+            </button>
+            <button class="secondary-button" id="stop-return" type="button">
+              <i data-lucide="square"></i>
+              <span>Stop</span>
+            </button>
+          </div>
+
+          <form class="manual-form" data-mode="returns">
+            <label>
+              Manual
+              <input name="manualWaybill" autocomplete="off" inputmode="text" placeholder="Waybill number">
+            </label>
+            <button class="secondary-button" type="submit">
+              <i data-lucide="send"></i>
+              <span>Add</span>
+            </button>
+          </form>
+        </section>
+
+        <section class="tab-panel" id="tab-report" aria-labelledby="nav-report">
+          <div class="panel-head">
+            <div>
+              <p class="kicker">Dashboard</p>
+              <h2>Day Report</h2>
+            </div>
+            <span class="pill">LIVE</span>
+          </div>
+
+          <div class="report-filters">
+            <label>
+              Date
+              <input id="report-date" type="date">
+            </label>
+            <label>
+              View
+              <select id="report-mode">
+                <option value="all">All</option>
+                <option value="shipments">Shipment</option>
+                <option value="returns">Return</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="metric-grid" aria-live="polite">
+            <div class="metric">
+              <span>Total</span>
+              <strong id="metric-total">0</strong>
+            </div>
+            <div class="metric">
+              <span>Shipment</span>
+              <strong id="metric-shipments">0</strong>
+            </div>
+            <div class="metric">
+              <span>Return</span>
+              <strong id="metric-returns">0</strong>
+            </div>
+          </div>
+
+          <div class="report-section">
+            <h3>Courier</h3>
+            <div class="summary-table" id="courier-summary"></div>
+          </div>
+
+          <div class="report-section">
+            <h3>Company</h3>
+            <div class="summary-table" id="company-summary"></div>
+          </div>
+
+          <div class="report-section">
+            <h3>Details</h3>
+            <div class="detail-list" id="detail-list"></div>
+          </div>
+        </section>
+
+        <section class="tab-panel" id="tab-admin" aria-labelledby="nav-admin">
+          <div class="panel-head">
+            <div>
+              <p class="kicker">Admin</p>
+              <h2>Backup / Factory Reset</h2>
+            </div>
+            <span class="pill">ADMIN</span>
+          </div>
+
+          <form class="admin-form" id="admin-login">
+            <label>
+              Admin password
+              <input id="admin-password" type="password" autocomplete="current-password">
+            </label>
+            <button class="primary-button" type="submit">
+              <i data-lucide="lock-keyhole"></i>
+              <span>Unlock</span>
+            </button>
+          </form>
+
+          <div class="admin-section backup-box is-hidden" id="backup-box">
+            <div class="scan-status" data-tone="ready">
+              <span>Download Database</span>
+              <strong>CSV backup</strong>
+            </div>
+            <button class="secondary-button full-width" id="download-csv" type="button">
+              <i data-lucide="download"></i>
+              <span>Download CSV</span>
+            </button>
+          </div>
+
+          <div class="admin-section reset-box is-hidden" id="reset-box">
+            <div class="scan-status" data-tone="danger">
+              <span>Clear Firebase Data</span>
+              <strong>shipments + returns</strong>
+            </div>
+            <label>
+              Type CLEAR
+              <input id="clear-confirm" autocomplete="off" inputmode="latin" placeholder="CLEAR">
+            </label>
+            <button class="danger-button" id="clear-data" type="button" disabled>
+              <i data-lucide="trash-2"></i>
+              <span>Clear Data</span>
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <nav class="bottom-nav" aria-label="Main tabs">
+        <button class="nav-button is-active" id="nav-shipments" data-tab="shipments" type="button">
+          <i data-lucide="truck"></i>
+          <span>Shipment</span>
+        </button>
+        <button class="nav-button" id="nav-returns" data-tab="returns" type="button">
+          <i data-lucide="rotate-ccw"></i>
+          <span>Return</span>
+        </button>
+        <button class="nav-button" id="nav-report" data-tab="report" type="button">
+          <i data-lucide="bar-chart-3"></i>
+          <span>Report</span>
+        </button>
+        <button class="nav-button" id="nav-admin" data-tab="admin" type="button">
+          <i data-lucide="shield"></i>
+          <span>Admin</span>
+        </button>
+      </nav>
+    </div>
+
+    <dialog class="app-dialog" id="confirm-dialog">
+      <form method="dialog" class="dialog-body">
+        <div class="dialog-head">
+          <h2>Confirm Scan</h2>
+          <button class="icon-button" id="cancel-confirm-x" type="button" aria-label="Cancel">
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+        <dl class="detail-pairs" id="confirm-details"></dl>
+        <div class="button-row">
+          <button class="secondary-button" id="cancel-confirm" type="button">
+            <i data-lucide="x-circle"></i>
+            <span>Cancel</span>
+          </button>
+          <button class="primary-button" id="save-confirm" type="button">
+            <i data-lucide="check-circle-2"></i>
+            <span>Confirm</span>
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="app-dialog" id="duplicate-dialog">
+      <form method="dialog" class="dialog-body">
+        <div class="dialog-head">
+          <h2>Duplicated</h2>
+          <span class="pill pill-red">ALERT</span>
+        </div>
+        <dl class="detail-pairs" id="duplicate-details"></dl>
+        <button class="primary-button full-width" id="duplicate-ok" type="button">
+          <i data-lucide="scan-line"></i>
+          <span>Scan Next</span>
+        </button>
+      </form>
+    </dialog>
+
+    <audio id="duplicate-alarm" src="alarm.mp3" preload="auto"></audio>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+    <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

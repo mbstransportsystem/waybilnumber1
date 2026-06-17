@@ -1,0 +1,839 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
+import {
+  Timestamp,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  getFirestore,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  writeBatch
+} from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDp3vJYq2GzQaSEZeC0dJtbUMt9xsO9040",
+  authDomain: "scanwaybilnumber.firebaseapp.com",
+  projectId: "scanwaybilnumber",
+  storageBucket: "scanwaybilnumber.firebasestorage.app",
+  messagingSenderId: "1040343560660",
+  appId: "1:1040343560660:web:cd9289d4d7d6496be82641"
+};
+
+// Default prototype password is "admin123". Replace this hash before real use.
+const ADMIN_PASSWORD_HASH = "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9";
+
+const COURIERS = ["NINJA", "JNT", "POS LAJU", "DHL", "GDEX", "OTHERS"];
+const COMPANIES = ["KOTA MAKMUR", "KOTA MBS", "SISWA MAKMUR", "SISWA MBS"];
+const STORAGE_KEYS = {
+  courier: "waybillScanner.courier",
+  company: "waybillScanner.company"
+};
+
+const MODES = {
+  shipments: {
+    collection: "shipments",
+    label: "Shipment",
+    readerId: "shipment-reader",
+    startId: "start-shipment",
+    statusId: "shipment-status",
+    stopId: "stop-shipment",
+    tabId: "tab-shipments"
+  },
+  returns: {
+    collection: "returns",
+    label: "Return",
+    readerId: "return-reader",
+    startId: "start-return",
+    statusId: "return-status",
+    stopId: "stop-return",
+    tabId: "tab-returns"
+  }
+};
+
+const firebaseApp = initializeApp(firebaseConfig);
+const db = getFirestore(firebaseApp);
+
+const state = {
+  activeScannerMode: null,
+  adminUnlocked: false,
+  pendingScan: null,
+  reportData: {
+    shipments: [],
+    returns: []
+  },
+  scannerRunning: {
+    shipments: false,
+    returns: false
+  },
+  scanners: {}
+};
+
+const els = {
+  adminLogin: document.querySelector("#admin-login"),
+  adminPassword: document.querySelector("#admin-password"),
+  backupBox: document.querySelector("#backup-box"),
+  clearConfirm: document.querySelector("#clear-confirm"),
+  clearData: document.querySelector("#clear-data"),
+  confirmDetails: document.querySelector("#confirm-details"),
+  duplicateAlarm: document.querySelector("#duplicate-alarm"),
+  downloadCsv: document.querySelector("#download-csv"),
+  confirmDialog: document.querySelector("#confirm-dialog"),
+  duplicateDetails: document.querySelector("#duplicate-details"),
+  duplicateDialog: document.querySelector("#duplicate-dialog"),
+  reportDate: document.querySelector("#report-date"),
+  reportMode: document.querySelector("#report-mode"),
+  resetBox: document.querySelector("#reset-box"),
+  toast: document.querySelector("#toast")
+};
+
+function init() {
+  populateSelects();
+  bindEvents();
+  els.reportDate.value = todayInputValue();
+  updateScanButtons();
+  refreshReport();
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".nav-button").forEach((button) => {
+    button.addEventListener("click", () => switchTab(button.dataset.tab));
+  });
+
+  document.querySelectorAll(".courier-select").forEach((select) => {
+    select.addEventListener("change", () => {
+      localStorage.setItem(STORAGE_KEYS.courier, select.value);
+      syncSelects("courier", select.value);
+      updateScanButtons();
+    });
+  });
+
+  document.querySelectorAll(".company-select").forEach((select) => {
+    select.addEventListener("change", () => {
+      localStorage.setItem(STORAGE_KEYS.company, select.value);
+      syncSelects("company", select.value);
+      updateScanButtons();
+    });
+  });
+
+  Object.entries(MODES).forEach(([mode, config]) => {
+    document.querySelector(`#${config.startId}`).addEventListener("click", () => startScanner(mode));
+    document.querySelector(`#${config.stopId}`).addEventListener("click", () => stopScanner(mode));
+  });
+
+  document.querySelectorAll(".manual-form").forEach((form) => {
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = form.elements.manualWaybill;
+      const value = input.value;
+      input.value = "";
+      handleDetected(form.dataset.mode, value, false);
+    });
+  });
+
+  document.querySelector("#cancel-confirm").addEventListener("click", cancelPendingScan);
+  document.querySelector("#cancel-confirm-x").addEventListener("click", cancelPendingScan);
+  document.querySelector("#save-confirm").addEventListener("click", savePendingScan);
+  document.querySelector("#duplicate-ok").addEventListener("click", closeDuplicateDialog);
+  els.duplicateDialog.addEventListener("close", () => {
+    stopDuplicateAlarm();
+    els.duplicateDialog.classList.remove("alarm-pulse");
+  });
+  document.querySelector("#refresh-report").addEventListener("click", refreshReport);
+  els.reportDate.addEventListener("change", refreshReport);
+  els.reportMode.addEventListener("change", renderReport);
+
+  els.adminLogin.addEventListener("submit", unlockAdmin);
+  els.downloadCsv.addEventListener("click", downloadDatabaseCsv);
+  els.clearConfirm.addEventListener("input", () => {
+    els.clearData.disabled = !(state.adminUnlocked && els.clearConfirm.value === "CLEAR");
+  });
+  els.clearData.addEventListener("click", clearAllData);
+}
+
+function populateSelects() {
+  const savedCourier = localStorage.getItem(STORAGE_KEYS.courier) || "";
+  const savedCompany = localStorage.getItem(STORAGE_KEYS.company) || "";
+
+  document.querySelectorAll(".courier-select").forEach((select) => {
+    select.innerHTML = optionHtml("Select courier", "", COURIERS);
+    select.value = savedCourier;
+  });
+
+  document.querySelectorAll(".company-select").forEach((select) => {
+    select.innerHTML = optionHtml("Select company", "", COMPANIES);
+    select.value = savedCompany;
+  });
+}
+
+function optionHtml(placeholder, emptyValue, options) {
+  const list = [`<option value="${emptyValue}">${placeholder}</option>`];
+  options.forEach((option) => list.push(`<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`));
+  return list.join("");
+}
+
+function syncSelects(type, value) {
+  document.querySelectorAll(`.${type}-select`).forEach((select) => {
+    select.value = value;
+  });
+}
+
+function getSelectedContext() {
+  return {
+    companyName: document.querySelector(".company-select").value,
+    courierName: document.querySelector(".courier-select").value
+  };
+}
+
+function updateScanButtons() {
+  const { companyName, courierName } = getSelectedContext();
+  const ready = Boolean(companyName && courierName);
+
+  Object.entries(MODES).forEach(([mode, config]) => {
+    document.querySelector(`#${config.startId}`).disabled = state.scannerRunning[mode];
+    document.querySelector(`#${config.stopId}`).disabled = !state.scannerRunning[mode];
+    if (!ready) {
+      setScanStatus(mode, "Select courier + company", "warn");
+    } else if (!state.scannerRunning[mode]) {
+      setScanStatus(mode, "Ready", "ready");
+    }
+  });
+}
+
+async function startScanner(mode) {
+  const { companyName, courierName } = getSelectedContext();
+  if (!companyName || !courierName) {
+    showToast("Select courier and company first");
+    setScanStatus(mode, "Select courier + company", "warn");
+    updateScanButtons();
+    return;
+  }
+
+  if (!isCameraSecureContext()) {
+    setScanStatus(mode, "HTTPS required for camera", "danger");
+    showToast("Use the HTTPS GitHub Pages URL for camera");
+    return;
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setScanStatus(mode, "Camera not supported", "danger");
+    showToast("Camera is not supported in this browser");
+    return;
+  }
+
+  if (!window.Html5Qrcode) {
+    setScanStatus(mode, "Scanner CDN not loaded", "danger");
+    return;
+  }
+
+  await stopAllScanners();
+  const config = MODES[mode];
+  const scanner = state.scanners[mode] || new window.Html5Qrcode(config.readerId);
+  state.scanners[mode] = scanner;
+
+  try {
+    setScanStatus(mode, "Opening camera", "working");
+    const scanConfig = buildScanConfig();
+    await scanner.start(
+      { facingMode: "environment" },
+      scanConfig,
+      (decodedText) => handleDetected(mode, decodedText, true),
+      () => {}
+    );
+    state.activeScannerMode = mode;
+    state.scannerRunning[mode] = true;
+    setScanStatus(mode, "Scanning", "working");
+    updateScanButtons();
+  } catch (error) {
+    console.error(error);
+    setScanStatus(mode, cameraErrorMessage(error), "danger");
+    state.activeScannerMode = null;
+    state.scannerRunning[mode] = false;
+    updateScanButtons();
+  }
+}
+
+function isCameraSecureContext() {
+  return window.isSecureContext || ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+}
+
+function cameraErrorMessage(error) {
+  const name = error?.name || "";
+  const message = error?.message || "";
+  if (name === "NotAllowedError" || message.includes("Permission")) return "Camera permission denied";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") return "No camera found";
+  if (name === "NotReadableError" || name === "TrackStartError") return "Camera is busy";
+  if (name === "OverconstrainedError") return "Back camera unavailable";
+  return "Camera unavailable";
+}
+
+function buildScanConfig() {
+  const scanConfig = {
+    fps: 10,
+    qrbox: (viewfinderWidth, viewfinderHeight) => {
+      const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+      const size = Math.floor(Math.min(280, minEdge * 0.78));
+      return { height: size, width: size };
+    },
+    rememberLastUsedCamera: true
+  };
+
+  if (window.Html5QrcodeSupportedFormats) {
+    const formats = window.Html5QrcodeSupportedFormats;
+    scanConfig.formatsToSupport = [
+      formats.QR_CODE,
+      formats.CODE_128,
+      formats.CODE_39,
+      formats.CODE_93,
+      formats.EAN_13,
+      formats.EAN_8,
+      formats.ITF,
+      formats.UPC_A,
+      formats.UPC_E
+    ].filter(Boolean);
+  }
+
+  return scanConfig;
+}
+
+async function stopAllScanners() {
+  await Promise.all(Object.keys(MODES).map((mode) => stopScanner(mode, false)));
+}
+
+async function stopScanner(mode, showStopped = true) {
+  const scanner = state.scanners[mode];
+  if (!scanner || !state.scannerRunning[mode]) {
+    state.scannerRunning[mode] = false;
+    updateScanButtons();
+    return;
+  }
+
+  try {
+    await scanner.stop();
+    await scanner.clear();
+  } catch (error) {
+    console.warn(error);
+  } finally {
+    state.scannerRunning[mode] = false;
+    if (state.activeScannerMode === mode) {
+      state.activeScannerMode = null;
+    }
+    if (showStopped) {
+      setScanStatus(mode, "Stopped", "idle");
+    }
+    updateScanButtons();
+  }
+}
+
+async function handleDetected(mode, rawWaybill, fromCamera) {
+  const normalized = normalizeWaybill(rawWaybill);
+  if (!normalized) {
+    showToast("Waybill number is empty");
+    return;
+  }
+
+  const { companyName, courierName } = getSelectedContext();
+  if (!companyName || !courierName) {
+    showToast("Select courier and company first");
+    return;
+  }
+
+  const shouldResume = fromCamera && state.scannerRunning[mode];
+  if (fromCamera) {
+    await stopScanner(mode, false);
+  }
+
+  state.pendingScan = {
+    companyName,
+    courierName,
+    mode,
+    resumeAfterDialog: shouldResume,
+    scannedAt: new Date(),
+    waybillNumber: normalized
+  };
+
+  renderConfirmDetails();
+  openDialog(els.confirmDialog);
+}
+
+function renderConfirmDetails() {
+  const scan = state.pendingScan;
+  els.confirmDetails.innerHTML = detailPairs([
+    ["Waybill", scan.waybillNumber],
+    ["Type", MODES[scan.mode].label],
+    ["Courier", scan.courierName],
+    ["Company", scan.companyName],
+    ["Date Time", formatDateTime(scan.scannedAt)]
+  ]);
+}
+
+async function savePendingScan() {
+  const scan = state.pendingScan;
+  if (!scan) return;
+
+  const saveButton = document.querySelector("#save-confirm");
+  saveButton.disabled = true;
+
+  try {
+    const waybillId = await sha256Hex(scan.waybillNumber);
+    const recordRef = doc(db, MODES[scan.mode].collection, waybillId);
+    const existing = await getDoc(recordRef);
+
+    if (existing.exists()) {
+      closeDialog(els.confirmDialog);
+      showDuplicate(scan, existing.data());
+      return;
+    }
+
+    await setDoc(recordRef, {
+      companyName: scan.companyName,
+      courierName: scan.courierName,
+      dateTime: serverTimestamp(),
+      waybillNumber: scan.waybillNumber
+    });
+
+    closeDialog(els.confirmDialog);
+    showToast(`${MODES[scan.mode].label} saved`);
+    const resumeMode = scan.resumeAfterDialog ? scan.mode : null;
+    state.pendingScan = null;
+    refreshReport();
+    if (resumeMode && isModeTabActive(resumeMode)) {
+      startScanner(resumeMode);
+    }
+  } catch (error) {
+    console.error(error);
+    showToast("Save failed");
+  } finally {
+    saveButton.disabled = false;
+  }
+}
+
+function cancelPendingScan() {
+  const scan = state.pendingScan;
+  closeDialog(els.confirmDialog);
+  state.pendingScan = null;
+  if (scan?.resumeAfterDialog && isModeTabActive(scan.mode)) {
+    startScanner(scan.mode);
+  }
+}
+
+function showDuplicate(scan, existingData) {
+  const existingDate = toDate(existingData.dateTime);
+  els.duplicateDetails.innerHTML = detailPairs([
+    ["Waybill", scan.waybillNumber],
+    ["Type", MODES[scan.mode].label],
+    ["Courier", existingData.courierName || "-"],
+    ["Company", existingData.companyName || "-"],
+    ["Saved At", existingDate ? formatDateTime(existingDate) : "Pending server time"]
+  ]);
+  openDialog(els.duplicateDialog);
+  triggerDuplicateAlert();
+}
+
+function closeDuplicateDialog() {
+  const scan = state.pendingScan;
+  stopDuplicateAlarm();
+  els.duplicateDialog.classList.remove("alarm-pulse");
+  closeDialog(els.duplicateDialog);
+  state.pendingScan = null;
+  if (scan?.resumeAfterDialog && isModeTabActive(scan.mode)) {
+    startScanner(scan.mode);
+  }
+}
+
+function triggerDuplicateAlert() {
+  triggerDuplicateFlash();
+  playDuplicateAlarm();
+}
+
+function triggerDuplicateFlash() {
+  els.duplicateDialog.classList.remove("alarm-pulse");
+  void els.duplicateDialog.offsetWidth;
+  els.duplicateDialog.classList.add("alarm-pulse");
+}
+
+function playDuplicateAlarm() {
+  if (!els.duplicateAlarm) return;
+
+  els.duplicateAlarm.pause();
+  els.duplicateAlarm.currentTime = 0;
+  els.duplicateAlarm.volume = 1;
+  const playPromise = els.duplicateAlarm.play();
+  if (playPromise?.catch) {
+    playPromise.catch((error) => {
+      console.warn("Duplicate alarm could not play.", error);
+    });
+  }
+}
+
+function stopDuplicateAlarm() {
+  if (!els.duplicateAlarm) return;
+  els.duplicateAlarm.pause();
+  els.duplicateAlarm.currentTime = 0;
+}
+
+function detailPairs(pairs) {
+  return pairs
+    .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
+    .join("");
+}
+
+async function refreshReport() {
+  if (!els.reportDate.value) {
+    els.reportDate.value = todayInputValue();
+  }
+
+  try {
+    const { start, end } = getDateBounds(els.reportDate.value);
+    const [shipments, returns] = await Promise.all([
+      fetchRecords("shipments", start, end),
+      fetchRecords("returns", start, end)
+    ]);
+    state.reportData = { returns, shipments };
+    renderReport();
+  } catch (error) {
+    console.error(error);
+    showToast("Report load failed");
+  }
+}
+
+async function fetchRecords(collectionName, start, end) {
+  const recordsQuery = query(
+    collection(db, collectionName),
+    where("dateTime", ">=", Timestamp.fromDate(start)),
+    where("dateTime", "<", Timestamp.fromDate(end)),
+    orderBy("dateTime", "desc")
+  );
+  const snapshot = await getDocs(recordsQuery);
+  return snapshot.docs.map((recordDoc) => ({
+    id: recordDoc.id,
+    type: collectionName,
+    ...recordDoc.data()
+  }));
+}
+
+function renderReport() {
+  const shipments = state.reportData.shipments;
+  const returns = state.reportData.returns;
+  const mode = els.reportMode.value;
+  const visibleRecords = [...shipments, ...returns]
+    .filter((record) => mode === "all" || record.type === mode)
+    .sort((a, b) => (toDate(b.dateTime)?.getTime() || 0) - (toDate(a.dateTime)?.getTime() || 0));
+
+  document.querySelector("#metric-shipments").textContent = shipments.length;
+  document.querySelector("#metric-returns").textContent = returns.length;
+  document.querySelector("#metric-total").textContent = shipments.length + returns.length;
+
+  renderSummary("courier-summary", COURIERS, "courierName", shipments, returns);
+  renderSummary("company-summary", COMPANIES, "companyName", shipments, returns);
+  renderDetails(visibleRecords);
+}
+
+function renderSummary(targetId, labels, field, shipments, returns) {
+  const target = document.querySelector(`#${targetId}`);
+  const rows = labels.map((label) => {
+    const shipmentCount = shipments.filter((record) => record[field] === label).length;
+    const returnCount = returns.filter((record) => record[field] === label).length;
+    return `
+      <div class="summary-row">
+        <strong>${escapeHtml(label)}</strong>
+        <span>Total ${shipmentCount + returnCount}</span>
+        <span>S ${shipmentCount}</span>
+        <span>R ${returnCount}</span>
+      </div>
+    `;
+  });
+  target.innerHTML = rows.join("");
+}
+
+function renderDetails(records) {
+  const target = document.querySelector("#detail-list");
+  if (!records.length) {
+    target.innerHTML = `<div class="empty-state">No records</div>`;
+    return;
+  }
+
+  target.innerHTML = records
+    .map((record) => {
+      const date = toDate(record.dateTime);
+      return `
+        <div class="detail-row">
+          <span>${date ? formatTime(date) : "--:--"}</span>
+          <strong>${escapeHtml(record.waybillNumber || "-")}</strong>
+          <small>${record.type === "shipments" ? "Shipment" : "Return"}</small>
+          <span></span>
+          <span>${escapeHtml(record.courierName || "-")}</span>
+          <small>${escapeHtml(record.companyName || "-")}</small>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function unlockAdmin(event) {
+  event.preventDefault();
+  const passwordHash = await sha256Hex(els.adminPassword.value);
+  state.adminUnlocked = passwordHash === ADMIN_PASSWORD_HASH;
+
+  if (!state.adminUnlocked) {
+    showToast("Wrong password");
+    els.backupBox.classList.add("is-hidden");
+    els.resetBox.classList.add("is-hidden");
+    return;
+  }
+
+  els.adminPassword.value = "";
+  els.backupBox.classList.remove("is-hidden");
+  els.resetBox.classList.remove("is-hidden");
+  els.clearData.disabled = els.clearConfirm.value !== "CLEAR";
+  showToast("Admin unlocked");
+}
+
+async function downloadDatabaseCsv() {
+  if (!state.adminUnlocked) {
+    showToast("Unlock admin first");
+    return;
+  }
+
+  els.downloadCsv.disabled = true;
+  els.downloadCsv.querySelector("span").textContent = "Preparing";
+
+  try {
+    const [shipments, returns] = await Promise.all([
+      fetchAllRecords("shipments"),
+      fetchAllRecords("returns")
+    ]);
+    const records = [...shipments, ...returns].sort(
+      (a, b) => (toDate(b.dateTime)?.getTime() || 0) - (toDate(a.dateTime)?.getTime() || 0)
+    );
+
+    const csv = buildBackupCsv(records);
+    const fileName = `waybill-firebase-backup-${timestampForFileName(new Date())}.csv`;
+    downloadTextFile(fileName, csv, "text/csv;charset=utf-8");
+    showToast(`Downloaded ${records.length} records`);
+  } catch (error) {
+    console.error(error);
+    showToast("Download failed");
+  } finally {
+    els.downloadCsv.querySelector("span").textContent = "Download CSV";
+    els.downloadCsv.disabled = false;
+  }
+}
+
+async function fetchAllRecords(collectionName) {
+  const snapshot = await getDocs(collection(db, collectionName));
+  return snapshot.docs.map((recordDoc) => ({
+    documentId: recordDoc.id,
+    recordType: collectionName,
+    ...recordDoc.data()
+  }));
+}
+
+function buildBackupCsv(records) {
+  const headers = [
+    "recordType",
+    "waybillNumber",
+    "dateTimeIso",
+    "dateTimeLocal",
+    "courierName",
+    "companyName",
+    "documentId"
+  ];
+
+  const rows = records.map((record) => {
+    const date = toDate(record.dateTime);
+    return [
+      record.recordType,
+      record.waybillNumber || "",
+      date ? date.toISOString() : "",
+      date ? formatDateTime(date) : "",
+      record.courierName || "",
+      record.companyName || "",
+      record.documentId || ""
+    ];
+  });
+
+  return [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+  return text;
+}
+
+function downloadTextFile(fileName, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function timestampForFileName(date) {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 19).replaceAll(":", "-");
+}
+
+async function clearAllData() {
+  if (!state.adminUnlocked || els.clearConfirm.value !== "CLEAR") return;
+  els.clearData.disabled = true;
+  els.clearData.querySelector("span").textContent = "Clearing";
+
+  try {
+    const [shipmentCount, returnCount] = await Promise.all([
+      clearCollection("shipments"),
+      clearCollection("returns")
+    ]);
+    els.clearConfirm.value = "";
+    showToast(`Cleared ${shipmentCount + returnCount} records`);
+    await refreshReport();
+  } catch (error) {
+    console.error(error);
+    showToast("Clear failed");
+  } finally {
+    els.clearData.querySelector("span").textContent = "Clear Data";
+    els.clearData.disabled = true;
+  }
+}
+
+async function clearCollection(collectionName) {
+  let deletedCount = 0;
+
+  while (true) {
+    const snapshot = await getDocs(query(collection(db, collectionName), limit(450)));
+    if (snapshot.empty) break;
+
+    const batch = writeBatch(db);
+    snapshot.docs.forEach((recordDoc) => batch.delete(recordDoc.ref));
+    await batch.commit();
+    deletedCount += snapshot.size;
+
+    if (snapshot.size < 450) break;
+  }
+
+  return deletedCount;
+}
+
+async function switchTab(tab) {
+  document.querySelectorAll(".nav-button").forEach((button) => {
+    button.classList.toggle("is-active", button.dataset.tab === tab);
+  });
+
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.classList.toggle("is-active", panel.id === `tab-${tab}`);
+  });
+
+  if (tab === "report") {
+    refreshReport();
+  } else {
+    await stopAllScanners();
+  }
+}
+
+function isModeTabActive(mode) {
+  return document.querySelector(`#${MODES[mode].tabId}`).classList.contains("is-active");
+}
+
+function setScanStatus(mode, message, tone) {
+  const target = document.querySelector(`#${MODES[mode].statusId}`);
+  target.dataset.tone = tone || "idle";
+  target.querySelector("strong").textContent = message;
+}
+
+function normalizeWaybill(value) {
+  return String(value || "").trim().replace(/\s+/g, "").toUpperCase();
+}
+
+async function sha256Hex(value) {
+  const encoded = new TextEncoder().encode(value);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", encoded);
+  return [...new Uint8Array(hashBuffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function getDateBounds(dateValue) {
+  const [year, month, day] = dateValue.split("-").map(Number);
+  return {
+    end: new Date(year, month - 1, day + 1, 0, 0, 0, 0),
+    start: new Date(year, month - 1, day, 0, 0, 0, 0)
+  };
+}
+
+function todayInputValue() {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+function toDate(value) {
+  if (!value) return null;
+  if (typeof value.toDate === "function") return value.toDate();
+  if (typeof value.seconds === "number") return new Date(value.seconds * 1000);
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatDateTime(date) {
+  return new Intl.DateTimeFormat("en-MY", {
+    dateStyle: "short",
+    hour12: false,
+    timeStyle: "medium"
+  }).format(date);
+}
+
+function formatTime(date) {
+  return new Intl.DateTimeFormat("en-MY", {
+    hour: "2-digit",
+    hour12: false,
+    minute: "2-digit"
+  }).format(date);
+}
+
+function openDialog(dialog) {
+  if (dialog.showModal) {
+    dialog.showModal();
+  } else {
+    dialog.setAttribute("open", "");
+  }
+}
+
+function closeDialog(dialog) {
+  if (dialog.open) {
+    dialog.close();
+  } else {
+    dialog.removeAttribute("open");
+  }
+}
+
+function showToast(message) {
+  els.toast.textContent = message;
+  els.toast.classList.add("is-visible");
+  window.clearTimeout(showToast.timer);
+  showToast.timer = window.setTimeout(() => {
+    els.toast.classList.remove("is-visible");
+  }, 2600);
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+init();
