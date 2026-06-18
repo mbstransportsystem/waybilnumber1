@@ -126,6 +126,7 @@ const els = {
 
 function init() {
   applyTheme("shipments");
+  registerUpdateServiceWorker();
   populateSelects();
   populateEditorSelects();
   bindEvents();
@@ -135,6 +136,27 @@ function init() {
   refreshReport();
   if (window.lucide) {
     window.lucide.createIcons();
+  }
+}
+
+function registerUpdateServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+
+  const register = async () => {
+    try {
+      const registration = await navigator.serviceWorker.register("./service-worker.js", {
+        updateViaCache: "none"
+      });
+      await registration.update();
+    } catch (error) {
+      console.warn("Automatic update service unavailable.", error);
+    }
+  };
+
+  if (document.readyState === "complete") {
+    register();
+  } else {
+    window.addEventListener("load", register, { once: true });
   }
 }
 

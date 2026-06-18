@@ -4,8 +4,58 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#f7f8f3">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <title>Waybill Scan</title>
-    <link rel="stylesheet" href="styles.css">
+    <script>
+      document.documentElement.style.visibility = "hidden";
+
+      window.waybillAssetsReady = (async () => {
+        const requestId = Date.now().toString();
+        let pageVersion = requestId;
+        let assetVersion = requestId;
+
+        try {
+          const response = await fetch(`./index.html?update=${requestId}`, {
+            cache: "no-store"
+          });
+
+          if (response.ok && window.crypto?.subtle) {
+            const latestHtml = await response.text();
+            const encoded = new TextEncoder().encode(latestHtml);
+            const hashBuffer = await crypto.subtle.digest("SHA-256", encoded);
+            pageVersion = [...new Uint8Array(hashBuffer)]
+              .map((byte) => byte.toString(16).padStart(2, "0"))
+              .join("")
+              .slice(0, 16);
+
+            const currentUrl = new URL(window.location.href);
+            if (currentUrl.searchParams.get("v") !== pageVersion) {
+              currentUrl.searchParams.set("v", pageVersion);
+              window.location.replace(currentUrl);
+              return new Promise(() => {});
+            }
+          }
+        } catch (error) {
+          console.warn("Update check unavailable.", error);
+        }
+
+        assetVersion = `${pageVersion}-${requestId}`;
+        const stylesheet = document.createElement("link");
+        stylesheet.rel = "stylesheet";
+        stylesheet.href = `./styles.css?v=${encodeURIComponent(assetVersion)}`;
+
+        await new Promise((resolve) => {
+          stylesheet.addEventListener("load", resolve, { once: true });
+          stylesheet.addEventListener("error", resolve, { once: true });
+          document.head.appendChild(stylesheet);
+        });
+
+        document.documentElement.style.visibility = "";
+        return assetVersion;
+      })();
+    </script>
   </head>
   <body>
     <div class="app-shell">
@@ -356,6 +406,9 @@
 
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-    <script type="module" src="app.js"></script>
+    <script type="module">
+      const assetVersion = await window.waybillAssetsReady;
+      await import(`./app.js?v=${encodeURIComponent(assetVersion)}`);
+    </script>
   </body>
 </html>
