@@ -33,6 +33,16 @@ const STORAGE_KEYS = {
   courier: "waybillScanner.courier",
   company: "waybillScanner.company"
 };
+const DOUBLE_SCAN_MIN_GAP_MS = 1000;
+const DOUBLE_SCAN_WINDOW_MS = 3500;
+const DOUBLE_SCAN_REQUIRED_READS = 3;
+const VERIFIED_FLASH_DELAY_MS = 120;
+const THEME_COLORS = {
+  admin: "#edf5fd",
+  report: "#fff5e8",
+  returns: "#fff0f3",
+  shipments: "#edf8f1"
+};
 
 const MODES = {
   shipments: {
@@ -64,6 +74,10 @@ const state = {
   adminUnlocked: false,
   editingRecord: null,
   pendingScan: null,
+  processingDetection: {
+    shipments: false,
+    returns: false
+  },
   reportData: {
     shipments: [],
     returns: []
@@ -72,7 +86,11 @@ const state = {
     shipments: false,
     returns: false
   },
-  scanners: {}
+  scanners: {},
+  scanVerification: {
+    shipments: createEmptyScanVerification(),
+    returns: createEmptyScanVerification()
+  }
 };
 
 const els = {
@@ -107,6 +125,7 @@ const els = {
 };
 
 function init() {
+  applyTheme("shipments");
   populateSelects();
   populateEditorSelects();
   bindEvents();
@@ -268,6 +287,7 @@ async function startScanner(mode) {
   }
 
   await stopAllScanners();
+  resetScanVerification(mode);
   const config = MODES[mode];
   const scanner = state.scanners[mode] || new window.Html5Qrcode(config.readerId);
   state.scanners[mode] = scanner;
@@ -278,7 +298,7 @@ async function startScanner(mode) {
     await scanner.start(
       { facingMode: "environment" },
       scanConfig,
-      (decodedText) => handleDetected(mode, decodedText, true),
+      (decodedText) => handleCameraDetected(mode, decodedText),
       () => {}
     );
     state.activeScannerMode = mode;
@@ -345,6 +365,7 @@ async function stopScanner(mode, showStopped = true) {
   const scanner = state.scanners[mode];
   if (!scanner || !state.scannerRunning[mode]) {
     state.scannerRunning[mode] = false;
+    resetScanVerification(mode);
     updateScanButtons();
     return;
   }
@@ -356,6 +377,7 @@ async function stopScanner(mode, showStopped = true) {
     console.warn(error);
   } finally {
     state.scannerRunning[mode] = false;
+    resetScanVerification(mode);
     if (state.activeScannerMode === mode) {
       state.activeScannerMode = null;
     }
@@ -364,6 +386,98 @@ async function stopScanner(mode, showStopped = true) {
     }
     updateScanButtons();
   }
+}
+
+function createEmptyScanVerification() {
+  return {
+    candidate: "",
+    firstReadAt: 0,
+    matchingReads: 0,
+    timeoutId: null
+  };
+}
+
+function handleCameraDetected(mode, rawWaybill) {
+  if (!state.scannerRunning[mode] || state.processingDetection[mode]) return;
+
+  const waybillNumber = normalizeWaybill(rawWaybill);
+  if (!waybillNumber) return;
+
+  const verification = state.scanVerification[mode];
+  const now = Date.now();
+  const expired = !verification.candidate || now - verification.firstReadAt > DOUBLE_SCAN_WINDOW_MS;
+
+  if (expired) {
+    setVerificationCandidate(mode, waybillNumber, now);
+    return;
+  }
+
+  if (verification.candidate !== waybillNumber) {
+    setVerificationCandidate(mode, waybillNumber, now);
+    return;
+  }
+
+  verification.matchingReads += 1;
+  if (
+    now - verification.firstReadAt < DOUBLE_SCAN_MIN_GAP_MS ||
+    verification.matchingReads < DOUBLE_SCAN_REQUIRED_READS
+  ) {
+    return;
+  }
+
+  state.processingDetection[mode] = true;
+  resetScanVerification(mode, false);
+  triggerReaderFlash(mode, "verified");
+  setScanStatus(mode, "Verified - opening details", "ready");
+
+  window.setTimeout(async () => {
+    try {
+      if (state.scannerRunning[mode]) {
+        await handleDetected(mode, waybillNumber, true);
+      }
+    } finally {
+      state.processingDetection[mode] = false;
+    }
+  }, VERIFIED_FLASH_DELAY_MS);
+}
+
+function setVerificationCandidate(mode, waybillNumber, readAt) {
+  resetScanVerification(mode, false);
+  const verification = state.scanVerification[mode];
+  verification.candidate = waybillNumber;
+  verification.firstReadAt = readAt;
+  verification.matchingReads = 1;
+  triggerReaderFlash(mode, "first");
+  setScanStatus(mode, "Read 1/2 - hold steady 1 sec", "working");
+
+  verification.timeoutId = window.setTimeout(() => {
+    if (state.scanVerification[mode].candidate === waybillNumber) {
+      resetScanVerification(mode, false);
+      if (state.scannerRunning[mode] && !state.processingDetection[mode]) {
+        setScanStatus(mode, "Scanning", "working");
+      }
+    }
+  }, DOUBLE_SCAN_WINDOW_MS);
+}
+
+function resetScanVerification(mode, resetProcessing = true) {
+  const verification = state.scanVerification[mode];
+  if (verification.timeoutId) {
+    window.clearTimeout(verification.timeoutId);
+  }
+  state.scanVerification[mode] = createEmptyScanVerification();
+  if (resetProcessing) {
+    state.processingDetection[mode] = false;
+  }
+}
+
+function triggerReaderFlash(mode, phase) {
+  const readerShell = document.querySelector(`#${MODES[mode].readerId}`)?.parentElement;
+  if (!readerShell) return;
+
+  readerShell.classList.remove("scan-flash-first", "scan-flash-verified");
+  void readerShell.offsetWidth;
+  readerShell.classList.add(phase === "verified" ? "scan-flash-verified" : "scan-flash-first");
 }
 
 async function handleDetected(mode, rawWaybill, fromCamera) {
@@ -951,6 +1065,7 @@ async function clearCollection(collectionName) {
 }
 
 async function switchTab(tab) {
+  applyTheme(tab);
   document.querySelectorAll(".nav-button").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.tab === tab);
   });
@@ -963,6 +1078,14 @@ async function switchTab(tab) {
     refreshReport();
   } else {
     await stopAllScanners();
+  }
+}
+
+function applyTheme(tab) {
+  document.body.dataset.activeTab = tab;
+  const themeColor = document.querySelector('meta[name="theme-color"]');
+  if (themeColor && THEME_COLORS[tab]) {
+    themeColor.content = THEME_COLORS[tab];
   }
 }
 
